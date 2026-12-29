@@ -1,4 +1,5 @@
 """Rank-synchronous switching. Only the ACL owner thread may enter this code."""
+from hybridinfer.core.switch_transaction import Switch, unanimous
 import builtins
 import ctypes
 from dataclasses import asdict, dataclass
@@ -55,6 +56,7 @@ class HotEngine:
         self.manifest=hashlib.sha256((self.root/'manifest.sha256').read_bytes()).hexdigest()
         self.closed=False
         self.history=[]
+        self.transactions=[]
 
     def agree(self,record):
         return self.world.agree(record)
@@ -126,6 +128,13 @@ class HotEngine:
         return gid
 
     def apply(self,expected,variant,trial,*,force_rebuild=False):
+        try:
+            return self._apply(expected,variant,trial,force_rebuild=force_rebuild)
+        except BaseException:
+            self.closed=True
+            raise
+
+    def _apply(self,expected,variant,trial,*,force_rebuild=False):
         """Preflight all ranks, drain, exercise the new state, then commit.
 
         An unhealthy rank or unknown device failure is fatal to the group.
@@ -142,8 +151,18 @@ class HotEngine:
         w=self.worker
         old=self.active
         rebuild=force_rebuild or old is None or old.static_key()!=variant.static_key()
+        txn=Switch(ticket,expected+1,"rebuild" if rebuild else "keep")
+        free,total=torch.npu.mem_get_info()
+        headroom=int(os.environ.get("MK_SWITCH_MIN_FREE_BYTES","268435456"))
+        ready=0<=headroom<total and free>=headroom
+        if not unanimous(self.agree,ticket,"memory",ready):
+            txn.advance("veto")
+            self.transactions.append(txn.record())
+            return False
         torch.npu.synchronize()
         self.world.barrier()
+        self.check_idle()
+        txn.advance("drained")
         retired=None
         if rebuild:
             retired=self.retire()
@@ -162,6 +181,7 @@ class HotEngine:
             shared_first.reset(topology)
             shared_add_variant.reset(op)
         self.check_idle()
+        txn.advance('activated')
         graph=w.session.graph
         actual=graph.graph_id
         kinds=list(n.op_name for n in graph._nodes)
@@ -169,13 +189,14 @@ class HotEngine:
         split="damp" in w.artifacts
         gate_ok=(kinds.count("glm54_damp_norm")==2 and kinds.count("glm54_damp_apply")==2
                  and sum(x.startswith("cann_DampProjection_") for x in kinds)==2) if split else kinds.count("glm54_damp_gate")==2
-        ok=ok and kinds.count(name)==103 and len(kinds)==(3267 if split else 3263) and gate_ok and actual!=retired
+        ok=ok and kinds.count(name)==103 and len(kinds)==w.session.count and gate_ok and actual!=retired
         digest=fingerprint(kinds)
         same=self.agree((ticket,ok,digest))
         if not (ok and same):
             if old is None or old==variant or getattr(self,"recovering",False):
                 self.closed=True
                 raise RuntimeError("recovery validation failed")
+            txn.advance("reverting")
             del graph
             self.recovering=True
             self.active=variant
@@ -184,13 +205,20 @@ class HotEngine:
                     raise RuntimeError("cannot restore prior graph")
             finally:
                 self.recovering=False
+            if self.active!=old or not self.agree(("restored",self.epoch,asdict(old))):
+                raise RuntimeError("failed reversion receipt")
+            txn.advance("restored")
+            self.transactions.append(txn.record())
             return False
+        txn.advance("verified")
         self.epoch+=1
         self.active=variant
         if not self.agree(("active",self.epoch,ticket)):
             self.closed=True
             raise RuntimeError("activation ACK failure")
-        self.history.append(dict(epoch=self.epoch,variant=asdict(variant),ticket=ticket,
+        txn.advance("committed")
+        self.transactions.append(txn.record())
+        self.history.append(dict(transaction=txn.record(),free_before=free,epoch=self.epoch,variant=asdict(variant),ticket=ticket,
             resident=self.load_id,device_obj=obj,graph_id=actual,retired=retired,
             graph_digest=digest,trial_s=time.perf_counter()-start,build_s=w.session.metrics["build_s"],
             replays=w.session.replays,compiled=rebuild,policy=w.assemble_target.__name__,result=result))
