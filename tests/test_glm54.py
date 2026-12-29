@@ -34,7 +34,12 @@ class FakeModel:
 
 class Glm54(unittest.TestCase):
     def test_factory(self):
-        self.assertIn(("glm54", "vllm_ascend_model"), hybridinfer.available_backends())
+        routes = {backend for model, backend in hybridinfer.available_backends() if model == "glm54"}
+        self.assertIn("vllm_ascend_model", routes)
+        self.assertIn("megakernel_target", routes)
+        self.assertNotIn("megakernel", routes)
+        with self.assertRaisesRegex(ValueError, "unsupported model/backend"):
+            hybridinfer.create({"model": "glm54", "backend": "megakernel"})
 
     def test_prefix(self):
         for accepted in range(8):
