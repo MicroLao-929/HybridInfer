@@ -14,6 +14,9 @@ Factory = Callable[[dict], Worker]
 
 # Trusted package modules only. Import a native dependency only for its own backend.
 _MODULES = {
+    ("glm54", "megakernel_target"): "hybridinfer.backends.vllm_ascend.glm54.target_backend",
+    ("glm54", "megakernel"): "hybridinfer.backends.vllm_ascend.glm54.blockrt_backend",
+    ("glm54", "vllm_ascend_model"): "hybridinfer.backends.vllm_ascend.glm54",
     ("local", "torch"): "hybridinfer.adapter",
     ("ds41", "ascend950"): "hybridinfer.backends.ascend950.ds41_runtime",
     ("ds41", "tpot41"): "hybridinfer.backends.tpot41",
