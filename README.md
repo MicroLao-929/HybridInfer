@@ -116,3 +116,7 @@ python -m hybridrsi optimize ../trial/optimization.json
 [可选适配器](hybridinfer/tpot41_backend.py) 对接独立安装的 [TPOT41](https://github.com/HiC4Sh1e/tpot41/tree/0a3430056ca5e9c3c9a88d3c5df6798c5f154543)。在其原生环境完成算子编译、设备设置与八进程 HCCL 初始化，将其根目录放入模块搜索路径，各 rank 调用 `create({"model_dir": ...})`，再以相同顺序向每个 rank 传递同一请求。调用者负责分词、广播和销毁进程组。适配器拒绝会被截断的输入。
 
 该路径保留原引擎的单请求限制，只做接口桥接。它不具备上述小模型的批处理、快照和 512K 输入加输出的能力。本仓库不分发外部算子、权重或原始数据。参见 [演进记录](EVOLUTION.md)。
+
+## 常驻测量边界
+
+`hybridinfer.core.resident.ArmCursor` 校验单个 ACL 所有者的激活代次、权重身份、请求与设备重放的连续区间。保留同一个 Session 时沿用累计计数，切换试跑记为独立区间。新图必须有新代次，权重身份不得变化。注册变体以外的代码修改仍需冷启动。业务层负责逐卡投票、真实输出核对及服务计时。
