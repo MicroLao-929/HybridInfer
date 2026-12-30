@@ -46,5 +46,12 @@ def bind_cache(cfg, device, budget, draft=None):
                     for i in ids:
                         t.narrow(0, i*stride, stride).zero_()
 
-    return cache, groups, Pages(layout_groups, cache.num_blocks, capacity, device,
-                                clear, max_step=capacity)
+    pages=Pages(layout_groups, cache.num_blocks, capacity, device,clear,max_step=capacity)
+    def storage_signature():
+        def signature(t):
+            if t is None:return None
+            if isinstance(t,(list,tuple)):return [signature(v) for v in t]
+            return (t.untyped_storage().data_ptr(),t.storage_offset(),list(t.shape),list(t.stride()),str(t.dtype))
+        return [(str(k),signature(v)) for k,v in sorted(views.items(),key=lambda item:str(item[0]))]
+    pages.storage_signature=storage_signature
+    return cache, groups, pages

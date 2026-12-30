@@ -18,15 +18,18 @@ class Variant:
     binary: str = "A"
     graph: str = "routed"
     queue: str = "base"
+    builder: str = ""
 
     def validate(self):
         allowed = (("cat","stack"),("A","B"),("routed","shared"),("base","stagger"))
-        if any(x not in options for x,options in zip(asdict(self).values(),allowed,strict=True)):
+        if self.builder and (len(self.builder)!=64 or any(x not in "0123456789abcdef" for x in self.builder)):
+            raise ValueError("invalid graph source identity")
+        if any(x not in options for x,options in zip((self.python,self.binary,self.graph,self.queue),allowed,strict=True)):
             raise ValueError("unregistered hot component")
         return self
 
     def static_key(self):
-        return self.binary,self.graph,self.queue
+        return self.binary,self.graph,self.queue,self.builder
 
 
 def fingerprint(obj):
@@ -57,6 +60,8 @@ class HotEngine:
         self.closed=False
         self.history=[]
         self.transactions=[]
+        self.bind_builder=None
+        self.recovery_target=None
 
     def agree(self,record):
         return self.world.agree(record)
@@ -167,6 +172,9 @@ class HotEngine:
         if rebuild:
             retired=self.retire()
             self.clear()
+        if variant.builder:
+            if not self.bind_builder:raise RuntimeError("no registered builder")
+            self.bind_builder(variant.builder)
         w.assemble_target=compose_stack if variant.python=="stack" else compose_cat
         os.environ["GLM54_QUEUE_PLAN"]=variant.queue
         op=shared_add_variant.set(variant.binary)
@@ -193,7 +201,8 @@ class HotEngine:
         digest=fingerprint(kinds)
         same=self.agree((ticket,ok,digest))
         if not (ok and same):
-            if old is None or old==variant or getattr(self,"recovering",False):
+            if (old is None or old==variant or getattr(self,"recovering",False)
+                    or (self.recovery_target is not None and old!=self.recovery_target)):
                 self.closed=True
                 raise RuntimeError("recovery validation failed")
             txn.advance("reverting")
